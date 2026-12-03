@@ -1,0 +1,35 @@
+#!/bin/sh
+# romsync Batocera service
+
+binary=/userdata/system/romsync-batocera/romsync-batocera
+config=/userdata/system/romsync-batocera/client.json
+log=/userdata/system/romsync-batocera/client.log
+
+case "$1" in
+    start)
+        if [ ! -x "$binary" ] || [ ! -f "$config" ]; then
+            echo "romsync: client binary or configuration is missing" >&2
+            exit 1
+        fi
+        start-stop-daemon --start --background --oknodo --exec "$binary" --startas /bin/sh -- \
+            -c 'exec "$1" run >> "$2" 2>&1' sh "$binary" "$log"
+        ;;
+    stop)
+        start-stop-daemon --stop --oknodo --retry TERM/10 --exec "$binary"
+        ;;
+    status)
+        if start-stop-daemon --status --exec "$binary"; then
+            echo "romsync is running"
+        else
+            echo "romsync is stopped"
+            exit 1
+        fi
+        ;;
+    restart)
+        "$0" stop && "$0" start
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|status|restart}" >&2
+        exit 1
+        ;;
+esac
