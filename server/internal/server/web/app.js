@@ -12,6 +12,7 @@ let devices = [];
 let jobs = [];
 let page = 0;
 let selectedGameID = "";
+let selectedPlatform = "";
 let filteredGames = [];
 let refreshInFlight = false;
 let uploading = false;
@@ -79,6 +80,8 @@ function lock() {
   $("login").hidden = false;
   $("password").value = "";
   selectedGameID = "";
+  selectedPlatform = "";
+  $("platform-filters").replaceChildren();
   $("game-list").replaceChildren();
   $("game-detail").replaceChildren();
   $("device-list").replaceChildren();
@@ -135,7 +138,7 @@ async function refresh() {
     $("approval-count").textContent = pending ? `${pending} awaiting approval` : "No pending approvals";
     $("pending-badge").hidden = !pending;
     $("pending-badge").textContent = pending;
-    updateSelect($("platform-filter"), library.platforms, true);
+    const filterReset = renderPlatformFilters();
     updateSelect($("sync-platform"), library.platforms);
     $("platforms").replaceChildren(...library.platforms.map((p) => new Option(p, p)));
     $("upload-limit").textContent = `Maximum ${size(library.max_rom_bytes)} per file. ZIP/7z files stay archived.`;
@@ -144,7 +147,7 @@ async function refresh() {
       $("game-list").replaceChildren(node("div","empty",library.scan_error || "Your ROM library is being indexed. Systems will appear as their scans finish."));
       notify(library.scan_error || "Scanning the ROM library in the background.", !!library.scan_error);
     } else {
-      if (changed || !$("game-list").childElementCount) renderGames(true);
+      if (changed || filterReset || !$("game-list").childElementCount) renderGames(true);
       if (library.scan_error) notify(library.scan_error, true);
     }
     renderDevices();
@@ -155,9 +158,32 @@ async function refresh() {
   }
 }
 
+function renderPlatformFilters() {
+  const filterReset = !!selectedPlatform && !library.platforms.includes(selectedPlatform);
+  if (filterReset) selectedPlatform = "";
+  const filters = $("platform-filters");
+  const platforms = ["", ...library.platforms];
+  if (filters.children.length === platforms.length && platforms.every((platform, index) => filters.children[index].dataset.platform === platform)) return filterReset;
+  filters.replaceChildren();
+  for (const platform of platforms) {
+    const button = node("button", "platform-filter", platform ? platform.toUpperCase() : "All platforms");
+    button.type = "button";
+    button.dataset.platform = platform;
+    button.setAttribute("aria-pressed", String(platform === selectedPlatform));
+    button.addEventListener("click", () => {
+      selectedPlatform = platform;
+      page = 0;
+      for (const filter of filters.children) filter.setAttribute("aria-pressed", String(filter === button));
+      renderGames();
+    });
+    filters.append(button);
+  }
+  return filterReset;
+}
+
 function renderGames(preserveSelection = false) {
   const query = $("search").value.toLowerCase();
-  const platform = $("platform-filter").value;
+  const platform = selectedPlatform;
   const games = library.games.filter((game) => (!platform || game.platform === platform) && `${game.title} ${game.id}`.toLowerCase().includes(query));
   games.sort((a,b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
   filteredGames = games;
@@ -168,7 +194,7 @@ function renderGames(preserveSelection = false) {
   const pages = Math.max(1, Math.ceil(games.length / pageSize));
   page = Math.min(page, pages - 1);
   $("game-list").replaceChildren();
-  $("result-count").textContent = `${games.length} games`;
+  $("result-count").textContent = `${games.length.toLocaleString()} ${games.length === 1 ? "game" : "games"}`;
   $("page-label").textContent = `${page + 1} / ${pages}`;
   $("previous").disabled = page === 0;
   $("next").disabled = page >= pages - 1;
@@ -184,30 +210,28 @@ function renderGames(preserveSelection = false) {
     const label = node("div","game-row-label");
     label.append(node("strong","",game.title),node("small","",game.id.split("/").slice(1).join("/")));
     row.append(node("span","row-platform",game.platform.toUpperCase()),label,node("small","row-size",size(game.size)));
-    row.addEventListener("click",() => { selectGame(game.id); $("game-list").focus({preventScroll:true}); });
+    row.addEventListener("click",() => {
+      selectGame(game.id);
+      $("game-list").focus({preventScroll:true});
+      if (matchMedia("(max-width: 1000px)").matches) $("game-detail").scrollIntoView({block:"start"});
+    });
     $("game-list").append(row);
   }
-  selectGame(selectedGameID, preserveSelection);
+  selectGame(selectedGameID);
 }
 
-function selectGame(id, preservePosition = false) {
+function selectGame(id) {
   selectedGameID = id;
   for (const row of $("game-list").querySelectorAll('[role="option"]')) {
     const active = row.dataset.gameId === id;
     row.setAttribute("aria-selected",String(active));
     if (active) {
       $("game-list").setAttribute("aria-activedescendant",row.id);
-      const list = $("game-list");
-      const rowBounds = row.getBoundingClientRect();
-      const listBounds = list.getBoundingClientRect();
-      if (rowBounds.top < listBounds.top) list.scrollTop -= listBounds.top - rowBounds.top;
-      else if (rowBounds.bottom > listBounds.bottom) list.scrollTop += rowBounds.bottom - listBounds.bottom;
     }
   }
   releaseImages();
   const version = viewVersion;
   const detail = $("game-detail");
-  const previousScroll = preservePosition && detail.dataset.gameId === id ? detail.scrollTop : 0;
   detail.dataset.gameId = id;
   detail.replaceChildren();
   const game = filteredGames.find((item) => item.id === id);
@@ -245,7 +269,6 @@ function selectGame(id, preservePosition = false) {
   text.append(badges,node("p","file-path",game.id),node("code","checksum",`SHA-256 ${game.sha256}`));
   content.append(text);
   detail.append(content);
-  detail.scrollTop = previousScroll;
   if (game.image) {
     api(`/api/media?id=${encodeURIComponent(game.image)}`)
         .then((response) => response.blob())
@@ -273,27 +296,78 @@ $("game-list").addEventListener("keydown",(event) => {
   const nextPage = Math.floor(index / pageSize);
   if (nextPage !== page) { page = nextPage; selectedGameID = next.id; renderGames(); }
   else selectGame(next.id);
+  const active = document.getElementById($("game-list").getAttribute("aria-activedescendant"));
+  if (active) active.scrollIntoView({block:"nearest"});
 });
 
 function renderDevices() {
-  $("device-list").replaceChildren();
-  if (!devices.length) $("device-list").append(node("div", "empty", "No devices registered. Enroll a client through RegisterDevice to see it here."));
-  for (const device of devices) {
-    const row = node("article", "device-row");
-    const info = node("div");
-    info.append(node("h3", "", device.name), node("p", "device-meta", `${profileNames[device.profile] || device.profile} / ${device.approved ? "Approved" : "Awaiting approval"}`), node("code", "", device.id));
-    const button = node("button", device.approved ? "" : "primary", device.approved ? "Revoke access" : "Approve device");
-    button.addEventListener("click", async () => {
-      button.disabled = true;
-      try {
-        await post(`/api/devices/${device.id}`, { approved: !device.approved });
-        notify(`${device.name}: ${device.approved ? "access revoked" : "approved"}.`);
-        await refresh();
-      } catch (error) { notify(error.message, true); button.disabled = false; }
-    });
-    row.append(info, button);
-    $("device-list").append(row);
+  const list = $("device-list");
+  if (!devices.length) {
+    list.replaceChildren(node("div", "empty", "No devices registered. Enroll a client through RegisterDevice to see it here."));
+    return;
   }
+  list.querySelector(".empty")?.remove();
+  const existing = new Map([...list.querySelectorAll(".device-row")].map((row) => [row.dataset.id, row]));
+  for (const [index, device] of devices.entries()) {
+    let row = existing.get(device.id);
+    if (!row) {
+      row = node("article", "device-row");
+      row.dataset.id = device.id;
+      const top = node("div", "device-top");
+      const info = node("div", "device-info");
+      info.append(node("h3"), node("p", "device-meta"), node("code", "", device.id));
+      const button = node("button");
+      button.addEventListener("click", async () => {
+        const approved = row.dataset.approved === "true";
+        button.disabled = true;
+        try {
+          await post(`/api/devices/${encodeURIComponent(row.dataset.id)}`, { approved: !approved });
+          notify(`${row.querySelector("h3").textContent}: ${approved ? "access revoked" : "approved"}.`);
+          await refresh();
+        } catch (error) { notify(error.message, true); }
+        finally { button.disabled = false; }
+      });
+      top.append(info, button);
+      const overview = node("div", "device-overview");
+      overview.append(node("span", "device-connection"), node("span", "device-last-activity"));
+      const systems = node("p", "device-systems");
+      const details = node("details", "device-activity");
+      details.append(node("summary", "", "Recent activity"), node("p", "device-activity-error"), node("div", "device-events"));
+      row.append(top, overview, systems, details);
+    }
+    existing.delete(device.id);
+    if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
+    row.dataset.approved = String(device.approved);
+    row.querySelector("h3").textContent = device.name;
+    row.querySelector(".device-meta").textContent = `${profileNames[device.profile] || device.profile} / ${device.approved ? "Approved" : "Awaiting approval"}`;
+    const button = row.querySelector("button");
+    button.className = device.approved ? "" : "primary";
+    button.textContent = device.approved ? "Revoke access" : "Approve device";
+    const connection = row.querySelector(".device-connection");
+    connection.className = `device-connection ${device.connected ? "online" : ""}`;
+    connection.textContent = device.connected ? "Connected" : "No active connection";
+    row.querySelector(".device-last-activity").textContent = device.last_activity ? `Last activity: ${new Date(device.last_activity).toLocaleString()}` : "No activity recorded yet";
+    row.querySelector(".device-systems").textContent = `Available systems: ${device.platforms.length ? device.platforms.map((p) => p.toUpperCase()).join(", ") : "None"}`;
+    const error = row.querySelector(".device-activity-error");
+    error.hidden = !device.activity_error;
+    error.textContent = device.activity_error ? "Activity history could not be loaded or saved. Check server logs." : "";
+    const events = row.querySelector(".device-events");
+    const serialized = JSON.stringify(device.events);
+    if (events.dataset.events === serialized) continue;
+    events.dataset.events = serialized;
+    events.replaceChildren();
+    if (!device.events.length) events.append(node("p", "muted", "No transfers recorded yet."));
+    for (const event of [...device.events].reverse()) {
+      const item = node("div", "device-event");
+      const labels = {file_sent:"File sent", save_updated:"Save updated", save_sent:"Save sent"};
+      const label = labels[event.kind] || "Activity";
+      const time = node("time", "", new Date(event.time).toLocaleString());
+      time.dateTime = event.time;
+      item.append(node("strong", "", `${label}${event.conflict ? " (conflict replaced)" : ""}`), node("span", "", event.path), time);
+      events.append(item);
+    }
+  }
+  existing.forEach((row) => row.remove());
 }
 
 function restoreJobOutput(output) {
@@ -385,9 +459,12 @@ document.querySelectorAll("[data-close]").forEach((button) => button.addEventLis
   $(button.dataset.close).close();
 }));
 $("refresh").addEventListener("click", () => refresh().catch((error) => notify(error.message, true)));
-for (const id of ["search", "platform-filter"]) $(id).addEventListener("input", () => { page = 0; renderGames(); });
-$("previous").addEventListener("click", () => { page--; renderGames(); });
-$("next").addEventListener("click", () => { page++; renderGames(); });
+$("search").addEventListener("input", () => { page = 0; renderGames(); });
+for (const [id, direction] of [["previous", -1], ["next", 1]]) $(id).addEventListener("click", () => {
+  page += direction;
+  renderGames();
+  $("game-list").scrollIntoView({block:"start"});
+});
 $("open-upload").addEventListener("click", () => $("upload-dialog").showModal());
 for (const id of ["open-sync", "jobs-sync"]) $(id).addEventListener("click", () => $("sync-dialog").showModal());
 $("sync-form").addEventListener("submit", async (event) => {

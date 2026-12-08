@@ -65,6 +65,7 @@ func (s *Server) CheckSaveState(ctx context.Context, req *pb.CheckSaveStateReque
 	if err != nil {
 		return nil, err
 	}
+	s.touchDevice(d.ID)
 	if !s.gameAllowed(req.GameId, pb.Profile(d.Profile)) {
 		return nil, status.Error(codes.NotFound, "unknown game")
 	}
@@ -85,6 +86,8 @@ func (s *Server) UploadSave(stream grpc.ClientStreamingServer[pb.FileChunk, pb.S
 	if err != nil {
 		return err
 	}
+	s.startDeviceStream(d.ID)
+	defer s.endDeviceStream(d.ID, false)
 	first, err := stream.Recv()
 	if err == io.EOF {
 		return status.Error(codes.InvalidArgument, "upload header required")
@@ -164,6 +167,7 @@ func (s *Server) UploadSave(stream grpc.ClientStreamingServer[pb.FileChunk, pb.S
 		return s.internal(err)
 	}
 	s.log.Info("save committed", "game", first.GameId, "device", d.ID, "conflict", conflict, "size", size)
+	s.recordDeviceEvent(d.ID, "save_updated", first.GameId, conflict)
 	reply := record.proto()
 	reply.ReplacedConflict = conflict
 	return stream.SendAndClose(reply)
@@ -174,6 +178,8 @@ func (s *Server) DownloadSave(req *pb.DownloadSaveRequest, stream grpc.ServerStr
 	if err != nil {
 		return err
 	}
+	s.startDeviceStream(d.ID)
+	defer s.endDeviceStream(d.ID, false)
 	if !s.gameAllowed(req.GameId, pb.Profile(d.Profile)) {
 		return status.Error(codes.NotFound, "unknown game")
 	}
@@ -194,5 +200,9 @@ func (s *Server) DownloadSave(req *pb.DownloadSaveRequest, stream grpc.ServerStr
 		return s.internal(err)
 	}
 	defer f.Close()
-	return s.sendFile(f, current.Checksum, stream)
+	if err := s.sendFile(f, current.Checksum, stream); err != nil {
+		return err
+	}
+	s.recordDeviceEvent(d.ID, "save_sent", req.GameId, false)
+	return nil
 }

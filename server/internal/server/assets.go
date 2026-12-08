@@ -73,6 +73,7 @@ func (s *Server) SetAssetPreferences(ctx context.Context, req *pb.SetAssetPrefer
 	if err != nil {
 		return nil, err
 	}
+	s.touchDevice(d.ID)
 	if req.Assets == nil {
 		return nil, status.Error(codes.InvalidArgument, "assets selection is required; empty types disables media")
 	}

@@ -37,6 +37,7 @@ type Server struct {
 	physicalPaths     map[string]string
 	onPlatformScanned func(string, string, string)
 	scanError         string
+	activity          activityTracker
 }
 
 func New(romPath, statePath string, maxSave int64, log *slog.Logger) (*Server, error) {
@@ -123,7 +124,8 @@ func NewCachedContextWithMetadata(ctx context.Context, romPath, statePath, metad
 		prefix = ""
 	}
 	s := &Server{state: state, roms: roms, metadata: metadata, metadataPrefix: prefix,
-		log: log, maxSave: maxSave, changed: make(chan struct{})}
+		log: log, maxSave: maxSave, changed: make(chan struct{}),
+		activity: activityTracker{devices: make(map[string]*activityState)}}
 	s.initializeCache()
 	return s, nil
 }
@@ -223,10 +225,20 @@ func (s *Server) WatchCatalog(req *pb.WatchCatalogRequest, stream grpc.ServerStr
 	if err := validateSelection(req.Assets); err != nil {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
+	var deviceID string
+	defer func() {
+		if deviceID != "" {
+			s.endDeviceStream(deviceID, true)
+		}
+	}()
 	for {
 		d, err := s.authenticate(stream.Context())
 		if err != nil {
 			return err
+		}
+		if deviceID == "" {
+			deviceID = d.ID
+			s.startDeviceStream(deviceID)
 		}
 		s.catalogMu.RLock()
 		catalog, changed := s.catalog, s.changed

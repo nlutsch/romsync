@@ -62,7 +62,10 @@
           <article><span class="stat-label">CONNECTED DEVICES</span><strong id="device-count">0</strong><small id="approval-count">No pending approvals</small></article>
           <article><span class="stat-label">LIBRARY SIZE</span><strong id="library-size">0 B</strong><small>Stored on your server.</small></article>
         </div>
-        <div class="toolbar"><div class="search-wrap"><label class="sr-only" for="search">Search games</label><input id="search" type="search" placeholder="Search your collection..."></div><label class="sr-only" for="platform-filter">Filter platform</label><select id="platform-filter"><option value="">All platforms</option></select><span id="result-count" class="muted"></span></div>
+        <div class="library-controls">
+          <div class="toolbar"><div class="search-wrap"><label class="sr-only" for="search">Search games</label><span class="search-icon" aria-hidden="true">&#9906;</span><input id="search" type="search" placeholder="Search games or filenames..."></div><span id="result-count" class="muted" role="status"></span></div>
+          <div id="platform-filters" class="platform-filters" role="group" aria-label="Filter by platform"></div>
+        </div>
         <div class="library-browser">
           <div class="list-pane">
             <div class="list-heading"><span>YOUR GAMES</span><small>Use &#8593; &#8595; to explore</small></div>
@@ -73,7 +76,7 @@
         </div>
       </section>
       <section id="devices-panel" class="panel" hidden>
-        <div class="page-heading"><div><p class="eyebrow">YOUR ECOSYSTEM</p><h1>Devices<span class="accent">.</span></h1><p class="muted">Approve new clients or revoke their access. Changes take effect without restarting.</p></div></div>
+        <div class="page-heading"><div><p class="eyebrow">YOUR ECOSYSTEM</p><h1>Devices<span class="accent">.</span></h1><p class="muted">Connected devices have an active sync stream. Available systems are offered to the device, not necessarily installed.</p></div></div>
         <div id="device-list" class="device-list"></div>
       </section>
       <section id="jobs-panel" class="panel" hidden>

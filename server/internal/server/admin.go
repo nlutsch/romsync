@@ -217,14 +217,46 @@ func (a *Admin) devices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	type deviceView struct {
-		ID       string `json:"id"`
-		Name     string `json:"name"`
-		Profile  string `json:"profile"`
-		Approved bool   `json:"approved"`
+		ID            string        `json:"id"`
+		Name          string        `json:"name"`
+		Profile       string        `json:"profile"`
+		Approved      bool          `json:"approved"`
+		Connected     bool          `json:"connected"`
+		LastActivity  *time.Time    `json:"last_activity,omitempty"`
+		Platforms     []string      `json:"platforms"`
+		Events        []deviceEvent `json:"events"`
+		ActivityError bool          `json:"activity_error,omitempty"`
+	}
+	a.server.catalogMu.RLock()
+	catalog := a.server.catalog
+	a.server.catalogMu.RUnlock()
+	available := make(map[string]bool)
+	for _, entry := range catalog.Entries {
+		if entry.Kind == "rom" {
+			available[entry.Platform] = true
+		}
 	}
 	result := make([]deviceView, 0, len(devices))
 	for _, d := range devices {
-		result = append(result, deviceView{d.ID, d.Name, pb.Profile(d.Profile).String(), d.Approved})
+		if !validDigest(d.ID) {
+			a.storageError(w, fmt.Errorf("invalid stored device ID"))
+			return
+		}
+		activity, connected, activityError := a.server.deviceActivitySnapshot(d.ID)
+		platforms := make([]string, 0, len(available))
+		for platform := range available {
+			if allowedPlatform(platform, pb.Profile(d.Profile)) {
+				platforms = append(platforms, platform)
+			}
+		}
+		sort.Strings(platforms)
+		view := deviceView{ID: d.ID, Name: d.Name, Profile: pb.Profile(d.Profile).String(),
+			Approved: d.Approved, Connected: connected && d.Approved, Platforms: platforms,
+			Events: activity.Events, ActivityError: activityError}
+		if !activity.LastActivity.IsZero() {
+			view.LastActivity = &activity.LastActivity
+		}
+		result = append(result, view)
 	}
 	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
 	a.json(w, http.StatusOK, result)

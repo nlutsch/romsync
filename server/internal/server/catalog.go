@@ -279,6 +279,8 @@ func (s *Server) DownloadFile(req *pb.DownloadFileRequest, stream grpc.ServerStr
 	if err != nil {
 		return err
 	}
+	s.startDeviceStream(d.ID)
+	defer s.endDeviceStream(d.ID, false)
 	s.catalogMu.RLock()
 	current := s.catalog
 	s.catalogMu.RUnlock()
@@ -310,6 +312,7 @@ func (s *Server) DownloadFile(req *pb.DownloadFileRequest, stream grpc.ServerStr
 			}
 			data = data[n:]
 		}
+		s.recordDeviceEvent(d.ID, "file_sent", entry.Id, false)
 		return nil
 	}
 	f, err := s.openCatalogFile(entry)
@@ -317,7 +320,11 @@ func (s *Server) DownloadFile(req *pb.DownloadFileRequest, stream grpc.ServerStr
 		return s.internal(err)
 	}
 	defer f.Close()
-	return s.sendFile(f, entry.Sha256, stream)
+	if err := s.sendFile(f, entry.Sha256, stream); err != nil {
+		return err
+	}
+	s.recordDeviceEvent(d.ID, "file_sent", entry.Id, false)
+	return nil
 }
 
 func (s *Server) sendFile(f *os.File, expected string, stream grpc.ServerStreamingServer[pb.FileChunk]) error {

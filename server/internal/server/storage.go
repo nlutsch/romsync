@@ -103,7 +103,7 @@ func OpenState(path string) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, dir := range []string{"devices", "saves", "backups"} {
+	for _, dir := range []string{"devices", "saves", "backups", "activity"} {
 		if err := root.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			root.Close()
 			return nil, err
