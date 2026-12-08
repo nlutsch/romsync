@@ -78,7 +78,11 @@ func NewAdmin(ctx context.Context, s *Server, options AdminOptions) (*Admin, err
 		a.metadataMu.Unlock()
 		a.clearPreviews(platform)
 		s.log.Info("metadata job started", "platform", platform)
-		err := Enrich(ctx, s.roms.Name(), platform, ScraperOptions{Binary: options.Skyscraper, Source: options.Source, WSLDistribution: options.WSLDistribution,
+		metadataPath := ""
+		if s.metadata != s.roms {
+			metadataPath = s.metadata.Name()
+		}
+		err := Enrich(ctx, s.roms.Name(), platform, ScraperOptions{Binary: options.Skyscraper, MetadataPath: metadataPath, Source: options.Source, WSLDistribution: options.WSLDistribution,
 			progress: func(g game) { a.publishPreview(platform, g) }}, out)
 		if ctx.Err() != nil {
 			s.log.Error("metadata job cancelled", "platform", platform, "error", ctx.Err())
@@ -323,10 +327,20 @@ func (a *Admin) library(w http.ResponseWriter, r *http.Request) {
 			mediaIDs[entry.Id] = true
 		}
 	}
-	dirs, err := platformFolders(a.server.roms)
-	if err != nil {
-		a.storageError(w, err)
-		return
+	dirs := map[string]string{}
+	if a.server.metadata == a.server.roms {
+		var err error
+		dirs, err = platformFolders(a.server.roms)
+		if err != nil {
+			a.storageError(w, err)
+			return
+		}
+	} else {
+		for _, entry := range catalog.Entries {
+			if entry.Kind == "rom" {
+				dirs[entry.Platform] = strings.SplitN(a.server.physicalPath(entry), "/", 2)[0]
+			}
+		}
 	}
 	for platform := range dirs {
 		platforms[platform] = true
@@ -336,7 +350,7 @@ func (a *Admin) library(w http.ResponseWriter, r *http.Request) {
 	scraped := map[string]game{}
 	for platform := range platforms {
 		names = append(names, platform)
-		file, err := a.server.roms.Open(filepath.Join(generatedDir, platform, "gamelist.xml"))
+		file, err := a.server.metadata.Open(a.server.metadataName(path.Join(platform, "gamelist.xml")))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -465,7 +479,7 @@ func (a *Admin) media(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, http.StatusNotFound, "image not found")
 		return
 	}
-	file, err := a.server.roms.Open(filepath.Join(generatedDir, filepath.FromSlash(id)))
+	file, err := a.server.metadata.Open(a.server.metadataName(id))
 	if err != nil {
 		a.storageError(w, err)
 		return

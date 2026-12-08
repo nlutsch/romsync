@@ -17,6 +17,6 @@ jobs:
           go-version-file: go.mod
           cache: true
       - run: go vet ./...
-      - run: bash -n server/scripts/setup-skyscraper.sh
+      - run: bash -n server/scripts/*.sh
       - run: go test -race ./...
       - run: go build -ldflags="-s -w" -o bin/romsync-core ./server/cmd/romsync-core

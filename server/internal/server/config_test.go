@@ -62,6 +62,11 @@ func TestConfigurationPersistenceAndValidation(t *testing.T) {
 		func(s *Settings) { s.ROMPath = "" },
 		func(s *Settings) { s.StatePath = filepath.Join(s.ROMPath, "state") },
 		func(s *Settings) { s.StatePath = "" },
+		func(s *Settings) { s.MetadataPath = s.ROMPath },
+		func(s *Settings) { s.MetadataPath = filepath.Join(s.ROMPath, "metadata") },
+		func(s *Settings) { s.MetadataPath = s.StatePath },
+		func(s *Settings) { s.MetadataPath = filepath.Join(s.StatePath, "metadata") },
+		func(s *Settings) { s.MetadataPath = filepath.Dir(store.Path()) },
 		func(s *Settings) { s.ROMPath = filepath.Dir(store.Path()) },
 		func(s *Settings) { s.WebListen = "127.0.0.1:bad" },
 		func(s *Settings) { s.Listen = "0.0.0.0:65536" },
@@ -89,11 +94,17 @@ func TestConfigurationPersistenceAndValidation(t *testing.T) {
 	relative := settings
 	relative.ROMPath = "roms"
 	relative.StatePath = "private"
+	relative.MetadataPath = "ssd-metadata"
 	if err := reloaded.SaveSettings(relative); err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.Snapshot().Settings.ROMPath != settings.ROMPath || !filepath.IsAbs(reloaded.Snapshot().Settings.StatePath) {
+	if reloaded.Snapshot().Settings.ROMPath != settings.ROMPath || !filepath.IsAbs(reloaded.Snapshot().Settings.StatePath) ||
+		reloaded.Snapshot().Settings.MetadataPath != filepath.Join(filepath.Dir(store.Path()), "ssd-metadata") {
 		t.Fatal("relative paths are not config-relative")
+	}
+	again, err := LoadConfig(store.Path())
+	if err != nil || again.Snapshot().Settings.MetadataPath != reloaded.Snapshot().Settings.MetadataPath {
+		t.Fatalf("metadata path did not persist: %v", err)
 	}
 	for _, address := range []string{"0.0.0.0", "192.0.2.1", "server.example", "[::]"} {
 		open := settings
@@ -117,6 +128,28 @@ func TestInvalidConfigFailsExplicitly(t *testing.T) {
 		if _, err := LoadConfig(store.Path()); err == nil {
 			t.Fatalf("invalid configuration accepted: %s", data)
 		}
+	}
+}
+
+func TestMetadataPathRejectsFilesAndSymlinkOverlap(t *testing.T) {
+	store, settings := testConfig(t)
+	settings.MetadataPath = filepath.Join(filepath.Dir(store.Path()), "metadata-file")
+	if err := os.WriteFile(settings.MetadataPath, []byte("not a directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveSettings(settings); err == nil {
+		t.Fatal("regular file accepted as metadata storage")
+	}
+	link := filepath.Join(filepath.Dir(store.Path()), "rom-link")
+	if err := os.Symlink(settings.ROMPath, link); err != nil {
+		if os.IsPermission(err) {
+			t.Skip("symlink creation is not permitted")
+		}
+		t.Fatal(err)
+	}
+	settings.MetadataPath = filepath.Join(link, "new-metadata")
+	if err := store.SaveSettings(settings); err == nil {
+		t.Fatal("symlink ancestor bypassed metadata/ROM separation")
 	}
 }
 

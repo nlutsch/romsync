@@ -34,6 +34,11 @@ type fixture struct {
 
 func setup(t *testing.T, maxSave int64) *fixture {
 	t.Helper()
+	return setupMetadata(t, maxSave, "")
+}
+
+func setupMetadata(t *testing.T, maxSave int64, metadataPath string) *fixture {
+	t.Helper()
 	base := t.TempDir()
 	roms, state := filepath.Join(base, "roms"), filepath.Join(base, "state")
 	for _, platform := range []string{"snes", "ps2"} {
@@ -44,8 +49,12 @@ func setup(t *testing.T, maxSave int64) *fixture {
 			t.Fatal(err)
 		}
 	}
-	s, err := New(roms, state, maxSave, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s, err := NewCachedContextWithMetadata(context.Background(), roms, state, metadataPath, maxSave, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Scan(); err != nil {
+		s.Close()
 		t.Fatal(err)
 	}
 	listener := bufconn.Listen(1 << 20)

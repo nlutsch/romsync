@@ -66,8 +66,8 @@ func (s *Server) scan(ctx context.Context) (result error) {
 	}
 	files := make(map[string]catalogFile)
 	paths := make(map[string]string)
-	scanDirectory := func(directory, canonical string) error {
-		return fs.WalkDir(s.roms.FS(), directory, func(name string, d fs.DirEntry, err error) error {
+	scanDirectory := func(root *os.Root, directory, canonical string, generated bool) error {
+		return fs.WalkDir(root.FS(), directory, func(name string, d fs.DirEntry, err error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -93,11 +93,14 @@ func (s *Server) scan(ctx context.Context) (result error) {
 			if !info.Mode().IsRegular() {
 				return nil
 			}
+			physical := name
+			if generated && s.metadataPrefix == "" {
+				name = path.Join(generatedDir, name)
+			}
 			parts := strings.Split(name, "/")
 			if len(parts) < 2 {
 				return nil
 			}
-			generated := parts[0] == generatedDir
 			id, platform, kind := path.Join(canonical, strings.Join(parts[1:], "/")), canonical, "rom"
 			assetType := pb.AssetType_ASSET_UNSPECIFIED
 			target := strings.Join(parts[1:], "/")
@@ -123,7 +126,7 @@ func (s *Server) scan(ctx context.Context) (result error) {
 			cached, unchanged := previousFiles[name]
 			unchanged = unchanged && cached.Size == info.Size() && cached.ModTime == info.ModTime().UnixNano()
 			if !unchanged {
-				f, err := s.roms.Open(filepath.FromSlash(name))
+				f, err := root.Open(filepath.FromSlash(physical))
 				if err != nil {
 					return err
 				}
@@ -154,7 +157,7 @@ func (s *Server) scan(ctx context.Context) (result error) {
 	sort.Strings(platforms)
 	for _, platform := range platforms {
 		start := len(catalog.Entries)
-		if err := scanDirectory(folders[platform], platform); err != nil {
+		if err := scanDirectory(s.roms, folders[platform], platform, false); err != nil {
 			return fmt.Errorf("scan %s: %w", platform, err)
 		}
 		if cold && len(catalog.Entries) > start {
@@ -168,7 +171,11 @@ func (s *Server) scan(ctx context.Context) (result error) {
 			s.onPlatformScanned(platform, revision, s.cache.Metadata[platform])
 		}
 	}
-	generatedFolders, err := fs.ReadDir(s.roms.FS(), generatedDir)
+	generatedDirectory := filepath.ToSlash(s.metadataPrefix)
+	if generatedDirectory == "" {
+		generatedDirectory = "."
+	}
+	generatedFolders, err := fs.ReadDir(s.metadata.FS(), generatedDirectory)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("scan generated catalog: %w", err)
 	}
@@ -184,7 +191,7 @@ func (s *Server) scan(ctx context.Context) (result error) {
 			s.log.Warn("ignoring legacy generated metadata directory; rerun metadata sync", "directory", folder.Name(), "platform", platform)
 			continue
 		}
-		if err := scanDirectory(path.Join(generatedDir, platform), platform); err != nil {
+		if err := scanDirectory(s.metadata, path.Join(generatedDirectory, platform), platform, true); err != nil {
 			return fmt.Errorf("scan generated %s: %w", platform, err)
 		}
 	}
@@ -305,7 +312,7 @@ func (s *Server) DownloadFile(req *pb.DownloadFileRequest, stream grpc.ServerStr
 		}
 		return nil
 	}
-	f, err := s.roms.Open(s.physicalPath(entry))
+	f, err := s.openCatalogFile(entry)
 	if err != nil {
 		return s.internal(err)
 	}
@@ -347,15 +354,24 @@ func (s *Server) Watch(ctx context.Context) error {
 	}
 	defer w.Close()
 	addDirs := func() error {
-		return fs.WalkDir(s.roms.FS(), ".", func(name string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if d.IsDir() {
-				return w.Add(filepath.Join(s.roms.Name(), filepath.FromSlash(name)))
-			}
-			return nil
-		})
+		addRoot := func(root *os.Root) error {
+			return fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if d.IsDir() {
+					return w.Add(filepath.Join(root.Name(), filepath.FromSlash(name)))
+				}
+				return nil
+			})
+		}
+		if err := addRoot(s.roms); err != nil {
+			return err
+		}
+		if s.metadata != s.roms {
+			return addRoot(s.metadata)
+		}
+		return nil
 	}
 	if err := addDirs(); err != nil {
 		return err

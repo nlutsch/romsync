@@ -25,6 +25,7 @@ import (
 
 type Settings struct {
 	ROMPath         string `json:"rom_path"`
+	MetadataPath    string `json:"metadata_path"`
 	StatePath       string `json:"state_path"`
 	Listen          string `json:"listen"`
 	WebListen       string `json:"web_listen"`
@@ -250,7 +251,7 @@ func canonicalPath(name string) (string, error) {
 }
 
 func normalizeSettingsPaths(settings *Settings, base string) {
-	for _, field := range []*string{&settings.ROMPath, &settings.StatePath, &settings.TLSCert, &settings.TLSKey} {
+	for _, field := range []*string{&settings.ROMPath, &settings.MetadataPath, &settings.StatePath, &settings.TLSCert, &settings.TLSKey} {
 		if *field != "" {
 			if !filepath.IsAbs(*field) {
 				*field = filepath.Join(base, *field)
@@ -294,6 +295,24 @@ func ValidateSettings(settings *Settings, configPath string, requireROM bool) er
 	if settings.StatePath == "" {
 		return fmt.Errorf("state directory is required")
 	}
+	if settings.MetadataPath != "" {
+		metadata, err := validateMetadataPath(settings.ROMPath, settings.StatePath, settings.MetadataPath)
+		if err != nil {
+			return err
+		}
+		for _, private := range []string{configPath, settings.TLSKey} {
+			if private == "" {
+				continue
+			}
+			name, err := canonicalPath(private)
+			if err != nil {
+				return err
+			}
+			if within(metadata, name) {
+				return fmt.Errorf("configuration and TLS private key must be outside the metadata directory")
+			}
+		}
+	}
 	if settings.WSLDistribution != "" && runtime.GOOS != "windows" {
 		return fmt.Errorf("Skyscraper WSL mode is supported only on Windows")
 	}
@@ -326,4 +345,37 @@ func ValidateSettings(settings *Settings, configPath string, requireROM bool) er
 		return fmt.Errorf("Skyscraper executable and source are required")
 	}
 	return nil
+}
+
+func validateMetadataPath(romPath, statePath, metadataPath string) (string, error) {
+	abs, err := filepath.Abs(metadataPath)
+	if err != nil {
+		return "", err
+	}
+	metadata, err := canonicalPath(abs)
+	if err != nil {
+		return "", fmt.Errorf("metadata directory: %w", err)
+	}
+	for _, storage := range []string{romPath, statePath} {
+		if storage == "" {
+			continue
+		}
+		abs, err := filepath.Abs(storage)
+		if err != nil {
+			return "", err
+		}
+		name, err := canonicalPath(abs)
+		if err != nil {
+			return "", err
+		}
+		if within(name, metadata) || within(metadata, name) {
+			return "", fmt.Errorf("custom metadata directory must not overlap ROM or private state directories")
+		}
+	}
+	if info, err := os.Stat(metadata); err == nil && !info.IsDir() {
+		return "", fmt.Errorf("metadata path must be a directory")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("metadata directory: %w", err)
+	}
+	return metadata, nil
 }

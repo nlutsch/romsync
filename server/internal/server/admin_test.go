@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -179,6 +180,63 @@ func TestAdminLibraryAndApproval(t *testing.T) {
 	w = adminRequest(t, a, http.MethodPost, "/api/devices/"+digest("missing"), `{"approved":true}`)
 	if w.Code != http.StatusNotFound {
 		t.Fatal("unknown device accepted")
+	}
+}
+
+func TestExternalMetadataServesWithoutROMFilesystem(t *testing.T) {
+	metadataPath := filepath.Join(t.TempDir(), "ssd-metadata")
+	f := setupMetadata(t, 1024, metadataPath)
+	seedAssets(t, f)
+	if err := os.Rename(filepath.Join(f.roms, "snes"), filepath.Join(f.roms, "SFC")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.roms, generatedDir)); !os.IsNotExist(err) {
+		t.Fatalf("external metadata wrote to ROM tree: %v", err)
+	}
+	a := setupAdmin(t, f, 1024)
+	ctx, _ := f.enroll(t, pb.Profile_BATOCERA, true)
+	selection := &pb.AssetSelection{Types: []pb.AssetType{pb.AssetType_COMPOSITE, pb.AssetType_VIDEO, pb.AssetType_MANUAL}}
+	catalog, _, err := f.s.deviceCatalog(f.s.catalog, pb.Profile_BATOCERA, selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.roms.Close(); err != nil {
+		t.Fatal(err)
+	}
+	w := adminRequest(t, a, http.MethodGet, "/api/library", "")
+	library := decodeResponse[struct {
+		Games []adminGame `json:"games"`
+	}](t, w, http.StatusOK)
+	var game *adminGame
+	for i := range library.Games {
+		if library.Games[i].ID == "snes/game.rom" {
+			game = &library.Games[i]
+		}
+	}
+	if game == nil || game.Title != "Beautiful game" || game.Metadata["developer"] != "Test Studio" || game.Image == "" {
+		t.Fatalf("cached SSD metadata not served: %+v", library)
+	}
+	w = adminRequest(t, a, http.MethodGet, "/api/media?id="+url.QueryEscape(game.Image), "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("SSD image failed: %d %s", w.Code, w.Body.String())
+	}
+	if _, err := png.Decode(bytes.NewReader(w.Body.Bytes())); err != nil {
+		t.Fatalf("invalid SSD image: %v", err)
+	}
+	downloaded := 0
+	for _, entry := range catalog.Entries {
+		if entry.Kind != "rom" {
+			if len(receiveFile(t, f, ctx, entry, selection)) == 0 {
+				t.Fatal("empty SSD download")
+			}
+			downloaded++
+		}
+	}
+	if downloaded != 4 {
+		t.Fatalf("expected manifest, composite, video, and manual downloads, got %d", downloaded)
 	}
 }
 

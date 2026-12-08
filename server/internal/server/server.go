@@ -24,6 +24,8 @@ const ChunkSize = 64 * 1024
 type Server struct {
 	pb.UnimplementedRomSyncServer
 	state, roms       *os.Root
+	metadata          *os.Root
+	metadataPrefix    string
 	log               *slog.Logger
 	maxSave           int64
 	mu                sync.Mutex
@@ -55,6 +57,11 @@ func NewContext(ctx context.Context, romPath, statePath string, maxSave int64, l
 
 // NewCachedContext opens storage without waiting for hashing; Watch reconciles it.
 func NewCachedContext(ctx context.Context, romPath, statePath string, maxSave int64, log *slog.Logger) (*Server, error) {
+	return NewCachedContextWithMetadata(ctx, romPath, statePath, "", maxSave, log)
+}
+
+// NewCachedContextWithMetadata optionally stores generated files outside the ROM tree.
+func NewCachedContextWithMetadata(ctx context.Context, romPath, statePath, metadataPath string, maxSave int64, log *slog.Logger) (*Server, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -94,12 +101,55 @@ func NewCachedContext(ctx context.Context, romPath, statePath string, maxSave in
 		roms.Close()
 		return nil, err
 	}
-	s := &Server{state: state, roms: roms, log: log, maxSave: maxSave, changed: make(chan struct{})}
+	metadata, prefix := roms, generatedDir
+	if metadataPath != "" {
+		name, err := validateMetadataPath(romAbs, stateAbs, metadataPath)
+		if err != nil {
+			state.Close()
+			roms.Close()
+			return nil, err
+		}
+		if err := os.MkdirAll(name, 0750); err != nil {
+			state.Close()
+			roms.Close()
+			return nil, fmt.Errorf("create metadata directory: %w", err)
+		}
+		metadata, err = os.OpenRoot(name)
+		if err != nil {
+			state.Close()
+			roms.Close()
+			return nil, err
+		}
+		prefix = ""
+	}
+	s := &Server{state: state, roms: roms, metadata: metadata, metadataPrefix: prefix,
+		log: log, maxSave: maxSave, changed: make(chan struct{})}
 	s.initializeCache()
 	return s, nil
 }
 
-func (s *Server) Close() error { return errors.Join(s.state.Close(), s.roms.Close()) }
+func (s *Server) Close() error {
+	var metadataErr error
+	if s.metadata != s.roms {
+		metadataErr = s.metadata.Close()
+	}
+	return errors.Join(metadataErr, s.state.Close(), s.roms.Close())
+}
+
+func (s *Server) metadataName(id string) string {
+	return filepath.Join(s.metadataPrefix, filepath.FromSlash(id))
+}
+
+func (s *Server) metadataPath() string {
+	return filepath.Join(s.metadata.Name(), s.metadataPrefix)
+}
+
+func (s *Server) openCatalogFile(entry *pb.CatalogEntry) (*os.File, error) {
+	if entry.Kind == "rom" {
+		return s.roms.Open(s.physicalPath(entry))
+	}
+	return s.metadata.Open(s.metadataName(entry.Id))
+}
 
 func (s *Server) internal(err error) error {
 	s.log.Error("request failed", "error", err)

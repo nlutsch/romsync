@@ -468,6 +468,7 @@ setInterval(() => {
 
 const settingsFields = [
   ["rom_path","ROM directory","text","Existing folder containing platform subdirectories. No files are moved or deleted."],
+  ["metadata_path","Metadata directory (optional)","text","Generated game lists and artwork; choose an SSD folder outside ROM/private state directories. Blank uses romsync-data under the ROM root. Changing this does not migrate files."],
   ["state_path","Private state directory","text","Device approvals, saves, and backups. Must be outside the ROM directory; changing this does not migrate state."],
   ["web_listen","Dashboard listen address","text","Default 0.0.0.0:18777 accepts connections on all IPv4 interfaces. Use your firewall and reverse proxy to control network access."],
   ["listen","Device gRPC listen address","text","Default 0.0.0.0:7777 accepts connections on all IPv4 interfaces. TLS is optional when a reverse proxy terminates HTTPS."],
@@ -491,14 +492,14 @@ function renderSettings(container, prefix, settings) {
     input.id = title.htmlFor;
     input.type = type;
     input.value = settings[name] ?? "";
-    input.required = !["tls_cert","tls_key","skyscraper_wsl"].includes(name);
+    input.required = !["metadata_path","tls_cert","tls_key","skyscraper_wsl"].includes(name);
     if (type === "number") {
       input.min = "1";
       input.max = name === "timeout_seconds" ? "86400" : "1099511627776";
       input.step = "1";
     }
     wrap.append(title);
-    if (name === "rom_path") {
+    if (name === "rom_path" || name === "metadata_path") {
       const picker = node("div","path-picker");
       const browse = node("button","folder-browse");
       browse.type = "button";

@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -132,6 +134,44 @@ func TestEnrichRunsGatherThenExport(t *testing.T) {
 	}
 }
 
+func TestEnrichUsesExternalMetadataDirectory(t *testing.T) {
+	t.Setenv("ROMSYNC_TEST_SCRAPER", "1")
+	roms, metadata := t.TempDir(), filepath.Join(t.TempDir(), "metadata")
+	if err := os.Mkdir(filepath.Join(roms, "snes"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roms, "snes", "game.sfc"), []byte("ROM"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Enrich(context.Background(), roms, "snes", ScraperOptions{Binary: binary, MetadataPath: metadata, Source: "screenscraper"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, manifest := range []string{"gamelist.xml", "miyoogamelist.xml", "tvosgamelist.xml"} {
+		data, err := os.ReadFile(filepath.Join(metadata, "snes", manifest))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var list gameList
+		if err := xml.Unmarshal(data, &list); err != nil || len(list.Games) != 1 {
+			t.Fatalf("external manifest: %v %v", list, err)
+		}
+		g := list.Games[0]
+		if g.Path != "./game.sfc" || !strings.HasPrefix(g.Image, "./media/") {
+			t.Fatalf("external filesystem paths leaked into manifest: %+v", g)
+		}
+		if _, err := os.Stat(filepath.Join(metadata, "snes", filepath.FromSlash(g.Image))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(roms, generatedDir)); !os.IsNotExist(err) {
+		t.Fatalf("external enrichment touched ROM tree: %v", err)
+	}
+}
+
 func TestEnrichPublishesStagedProgress(t *testing.T) {
 	t.Setenv("ROMSYNC_TEST_SCRAPER", "1")
 	root := t.TempDir()
@@ -189,8 +229,47 @@ func TestEnrichPropagatesFailures(t *testing.T) {
 	if err := Enrich(context.Background(), root, "../outside", ScraperOptions{Binary: "missing", Source: "screenscraper"}, io.Discard); err == nil {
 		t.Fatal("unsafe platform accepted")
 	}
-	if err := Enrich(context.Background(), root, "snes", ScraperOptions{Binary: filepath.Join(root, "missing"), Source: "screenscraper"}, io.Discard); err == nil {
+	var output bytes.Buffer
+	if err := Enrich(context.Background(), root, "snes", ScraperOptions{Binary: filepath.Join(root, "missing"), Source: "screenscraper"}, &output); err == nil {
 		t.Fatal("missing scraper ignored")
+	}
+	if !strings.Contains(output.String(), "Metadata enrichment failed: Skyscraper failed:") {
+		t.Fatalf("scraper failure missing from job output: %s", &output)
+	}
+}
+
+func TestEnrichReportsWorkspacePermissionFailure(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires Unix permissions and an unprivileged user")
+	}
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "snes"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	workspace := filepath.Join(root, generatedDir, "snes", ".enrichment")
+	if err := os.MkdirAll(filepath.Join(workspace, "media"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(workspace, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(workspace, 0700); err != nil {
+			t.Error(err)
+		}
+	})
+	var output bytes.Buffer
+	err := Enrich(context.Background(), root, "snes", ScraperOptions{Binary: "missing", Source: "screenscraper"}, &output)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("expected preserved permission error, got %v", err)
+	}
+	for _, want := range []string{"Metadata enrichment failed:", filepath.Join(root, generatedDir), "server user", "ReadWritePaths"} {
+		if !strings.Contains(output.String(), want) {
+			t.Fatalf("missing %q in job output: %s", want, &output)
+		}
+	}
+	if strings.Contains(output.String(), "Gathering metadata") {
+		t.Fatal("scraper started before workspace preparation succeeded")
 	}
 }
 

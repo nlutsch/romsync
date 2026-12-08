@@ -47,6 +47,7 @@ type game struct {
 
 type ScraperOptions struct {
 	Binary          string
+	MetadataPath    string
 	Source          string
 	WSLDistribution string
 	progress        func(game)
@@ -69,7 +70,25 @@ func wslOutput(ctx context.Context, distribution string, args ...string) (string
 
 // Enrich gathers metadata, exports an EmulationStation game list, and builds profile assets.
 // Credentials and scraper-specific settings stay in Skyscraper's own configuration.
-func Enrich(ctx context.Context, romPath, platform string, options ScraperOptions, output io.Writer) error {
+func Enrich(ctx context.Context, romPath, platform string, options ScraperOptions, output io.Writer) (err error) {
+	defer func() {
+		if err == nil {
+			return
+		}
+		if errors.Is(err, os.ErrPermission) {
+			metadataPath := options.MetadataPath
+			if metadataPath == "" {
+				metadataPath = filepath.Join(romPath, generatedDir)
+			}
+			err = fmt.Errorf("metadata filesystem access denied under %s: %w; ensure the server user can read ROMs and write %s, and check systemd ReadWritePaths",
+				romPath, err, metadataPath)
+		}
+		_, logErr := fmt.Fprintf(output, "Metadata enrichment failed: %v\n", err)
+		err = errors.Join(err, logErr)
+	}()
+	if _, err := fmt.Fprintf(output, "Preparing metadata workspace for %s...\n", platform); err != nil {
+		return err
+	}
 	root, err := os.OpenRoot(romPath)
 	if err != nil {
 		return err
@@ -79,10 +98,26 @@ func Enrich(ctx context.Context, romPath, platform string, options ScraperOption
 	if err != nil {
 		return err
 	}
-	if err := root.MkdirAll(filepath.Join(generatedDir, platform, ".enrichment", "media"), 0755); err != nil {
+	metadataRoot, metadataDir := root, generatedDir
+	if options.MetadataPath != "" {
+		name, err := validateMetadataPath(romPath, "", options.MetadataPath)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(name, 0750); err != nil {
+			return err
+		}
+		metadataRoot, err = os.OpenRoot(name)
+		if err != nil {
+			return err
+		}
+		defer metadataRoot.Close()
+		metadataDir = ""
+	}
+	if err := metadataRoot.MkdirAll(filepath.Join(metadataDir, platform, ".enrichment", "media"), 0755); err != nil {
 		return err
 	}
-	dir, err := root.OpenRoot(filepath.Join(generatedDir, platform))
+	dir, err := metadataRoot.OpenRoot(filepath.Join(metadataDir, platform))
 	if err != nil {
 		return err
 	}
@@ -99,7 +134,7 @@ func Enrich(ctx context.Context, romPath, platform string, options ScraperOption
 	if err != nil {
 		return err
 	}
-	dataAbs, err := filepath.Abs(filepath.Join(romPath, generatedDir, platform))
+	dataAbs, err := filepath.Abs(filepath.Join(metadataRoot.Name(), metadataDir, platform))
 	if err != nil {
 		return err
 	}

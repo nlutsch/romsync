@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"path"
+	"path/filepath"
 	"strings"
 
 	pb "github.com/nlutsch/romsync/gen/romsync/v1"
@@ -21,12 +22,13 @@ type catalogFile struct {
 }
 
 type catalogCache struct {
-	Version  int                    `json:"version"`
-	ROMRoot  string                 `json:"rom_root"`
-	Catalog  *pb.Catalog            `json:"catalog"`
-	Files    map[string]catalogFile `json:"files"`
-	Paths    map[string]string      `json:"paths"`
-	Metadata map[string]string      `json:"metadata"`
+	Version      int                    `json:"version"`
+	ROMRoot      string                 `json:"rom_root"`
+	MetadataRoot string                 `json:"metadata_root,omitempty"`
+	Catalog      *pb.Catalog            `json:"catalog"`
+	Files        map[string]catalogFile `json:"files"`
+	Paths        map[string]string      `json:"paths"`
+	Metadata     map[string]string      `json:"metadata"`
 }
 
 func (s *Server) loadCatalog() error {
@@ -49,6 +51,13 @@ func (s *Server) loadCatalog() error {
 	}
 	if cache.ROMRoot != s.roms.Name() {
 		s.log.Info("catalog cache belongs to another ROM root; rebuilding")
+		return fs.ErrNotExist
+	}
+	if cache.MetadataRoot == "" {
+		cache.MetadataRoot = filepath.Join(s.roms.Name(), generatedDir)
+	}
+	if cache.MetadataRoot != s.metadataPath() {
+		s.log.Info("catalog cache belongs to another metadata root; rebuilding")
 		return fs.ErrNotExist
 	}
 	seen := make(map[string]bool)
@@ -136,7 +145,7 @@ func (s *Server) physicalPath(entry *pb.CatalogEntry) string {
 }
 
 func (s *Server) initializeCache() {
-	s.cache = catalogCache{Version: 1, ROMRoot: s.roms.Name(), Catalog: &pb.Catalog{},
+	s.cache = catalogCache{Version: 1, ROMRoot: s.roms.Name(), MetadataRoot: s.metadataPath(), Catalog: &pb.Catalog{},
 		Files: make(map[string]catalogFile), Paths: make(map[string]string), Metadata: make(map[string]string)}
 	s.catalog, s.physicalPaths = s.cache.Catalog, s.cache.Paths
 	if err := s.loadCatalog(); err != nil && !errors.Is(err, fs.ErrNotExist) {

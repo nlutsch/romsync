@@ -131,6 +131,37 @@ func TestInvalidCatalogCacheIsReportedAndRebuilt(t *testing.T) {
 	}
 }
 
+func TestCatalogCacheBindsMetadataRoot(t *testing.T) {
+	metadata := filepath.Join(t.TempDir(), "ssd-metadata")
+	f := setupMetadata(t, 1024, metadata)
+	seedAssets(t, f)
+	if err := f.s.markMetadata("snes", digest("completed")); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := NewCachedContextWithMetadata(f.ctx, f.roms, f.state, metadata, 1024, f.s.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	if restarted.catalog.Revision != f.s.catalog.Revision || restarted.cache.Metadata["snes"] != digest("completed") {
+		t.Fatal("SSD catalog did not survive restart")
+	}
+	changed, err := NewCachedContextWithMetadata(f.ctx, f.roms, f.state, filepath.Join(t.TempDir(), "other-metadata"), 1024, f.s.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer changed.Close()
+	if len(changed.catalog.Entries) != 0 || len(changed.cache.Metadata) != 0 {
+		t.Fatal("metadata location change reused stale files or enrichment markers")
+	}
+	if err := changed.Scan(); err != nil {
+		t.Fatal(err)
+	}
+	if len(changed.catalog.Entries) != 2 {
+		t.Fatal("old SSD metadata was scanned after changing locations")
+	}
+}
+
 func TestPlatformAliasesPreserveDownloads(t *testing.T) {
 	for _, folder := range []string{"snes", "sfc", "SNES", "SFC", "Super Nintendo"} {
 		t.Run(folder, func(t *testing.T) {

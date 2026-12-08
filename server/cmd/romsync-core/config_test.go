@@ -177,6 +177,7 @@ func TestFirstRunAndWebManagedRestart(t *testing.T) {
 		t.Fatal("initial library missing")
 	}
 	settings.ROMPath = filepath.Join(base, "new-roms")
+	settings.MetadataPath = filepath.Join(base, "ssd-metadata")
 	settings.MaxROMBytes = 1024
 	if err := os.MkdirAll(filepath.Join(settings.ROMPath, "nes"), 0755); err != nil {
 		t.Fatal(err)
@@ -191,6 +192,9 @@ func TestFirstRunAndWebManagedRestart(t *testing.T) {
 	}
 	httpConfig(t, "POST", address, "/api/restart", map[string]any{}, 202)
 	waitControl(t, address, 3, true)
+	if _, err := os.Stat(settings.MetadataPath); err != nil {
+		t.Fatalf("restart did not initialize configured metadata storage: %v", err)
+	}
 	library = httpConfig(t, "GET", address, "/api/library", nil, 200)
 	if !bytes.Contains(library["games"], []byte("new.nes")) || bytes.Contains(library["games"], []byte("old.sfc")) || string(library["max_rom_bytes"]) != "1024" {
 		t.Fatal("runtime did not apply settings")
@@ -225,6 +229,51 @@ func TestFirstRunAndWebManagedRestart(t *testing.T) {
 	httpConfig(t, "POST", settings.WebListen, "/api/restart", map[string]any{}, 202)
 	waitControl(t, settings.WebListen, 2, true)
 	stop()
+}
+
+func TestMetadataCLIPathIsInvocationRelative(t *testing.T) {
+	base := t.TempDir()
+	roms := filepath.Join(base, "roms")
+	if err := os.Mkdir(roms, 0755); err != nil {
+		t.Fatal(err)
+	}
+	name := lifecycleConfig(t, base, roms)
+	store, err := server.LoadConfig(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := store.Snapshot().Settings
+	settings.WebListen, settings.Listen = freeAddress(t), freeAddress(t)
+	if err := store.SaveSettings(settings); err != nil {
+		t.Fatal(err)
+	}
+	metadata := filepath.Join(t.TempDir(), "metadata")
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(cwd, metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := launchConfigured(t, name, "-metadata", relative)
+	waitControl(t, settings.WebListen, 1, true)
+	view := httpConfig(t, "GET", settings.WebListen, "/api/settings", nil, 200)
+	if err := json.Unmarshal(view["settings"], &settings); err != nil {
+		t.Fatal(err)
+	}
+	if settings.MetadataPath != metadata {
+		t.Fatalf("CLI metadata path resolved against configuration directory: %s", settings.MetadataPath)
+	}
+	if _, err := os.Stat(metadata); err != nil {
+		t.Fatal(err)
+	}
+	httpConfig(t, "PUT", settings.WebListen, "/api/settings", settings, 200)
+	stop()
+	reloaded, err := server.LoadConfig(name)
+	if err != nil || reloaded.Snapshot().Settings.MetadataPath != metadata {
+		t.Fatalf("CLI metadata override did not persist through web save: %v", err)
+	}
 }
 
 func TestUnavailableDashboardPortFallsBack(t *testing.T) {

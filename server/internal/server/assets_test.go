@@ -21,7 +21,7 @@ import (
 
 func seedAssets(t *testing.T, f *fixture) {
 	t.Helper()
-	base := filepath.Join(f.roms, generatedDir, "snes")
+	base := filepath.Join(f.s.metadataPath(), "snes")
 	if err := os.MkdirAll(filepath.Join(base, ".enrichment"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -41,9 +41,10 @@ func seedAssets(t *testing.T, f *fixture) {
 			t.Fatal(err)
 		}
 	}
-	g := game{Path: "./game.rom", Name: "Beautiful game", Image: "../romsync-data/snes/.enrichment/image.png", Thumbnail: "../romsync-data/snes/.enrichment/image.png",
-		Wheel: "../romsync-data/snes/.enrichment/image.png", Marquee: "../romsync-data/snes/.enrichment/image.png", Fanart: "../romsync-data/snes/.enrichment/image.png",
-		Video: "../romsync-data/snes/.enrichment/video.mp4", Manual: "../romsync-data/snes/.enrichment/manual.pdf",
+	imagePath := filepath.Join(base, ".enrichment", "image.png")
+	g := game{Path: "./game.rom", Name: "Beautiful game", Image: imagePath, Thumbnail: imagePath,
+		Wheel: imagePath, Marquee: imagePath, Fanart: imagePath,
+		Video: filepath.Join(base, ".enrichment", "video.mp4"), Manual: filepath.Join(base, ".enrichment", "manual.pdf"),
 		Other: []element{{XMLName: xml.Name{Local: "desc"}, Value: "A test &amp; a description"}, {XMLName: xml.Name{Local: "developer"}, Value: "Test Studio"}},
 	}
 	data, err := xml.Marshal(gameList{Games: []game{g}})

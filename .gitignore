@@ -3,3 +3,4 @@
 /data/
 *.test
 /romsync.json
+/server/deploy/*.local.env

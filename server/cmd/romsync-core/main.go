@@ -53,6 +53,7 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 	configPath := flags.String("config", "romsync.json", "configuration file (defaults to romsync.json in the working directory)")
 	state := flags.String("state", defaults.StatePath, "private state directory, outside ROM root")
 	roms := flags.String("roms", "", "ROM root: <platform>/<game>")
+	metadata := flags.String("metadata", "", "generated metadata directory, outside ROM/state roots (empty uses <ROM root>/romsync-data)")
 	listen := flags.String("listen", defaults.Listen, "gRPC listen address")
 	cert := flags.String("tls-cert", "", "TLS certificate")
 	key := flags.String("tls-key", "", "TLS private key")
@@ -94,6 +95,8 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 			settings.StatePath = cliPath(*state)
 		case "roms":
 			settings.ROMPath = cliPath(*roms)
+		case "metadata":
+			settings.MetadataPath = cliPath(*metadata)
 		case "listen":
 			settings.Listen = *listen
 		case "web-listen":
@@ -151,10 +154,15 @@ func run(ctx context.Context, args []string, log *slog.Logger) error {
 		if settings.ROMPath == "" {
 			return fmt.Errorf("configure a ROM path or supply -roms")
 		}
+		if settings.MetadataPath != "" {
+			if err := server.ValidateSettings(&settings, store.Path(), true); err != nil {
+				return err
+			}
+		}
 		ctx, cancel := context.WithTimeout(ctx, time.Duration(settings.TimeoutSeconds)*time.Second)
 		defer cancel()
 		return server.Enrich(ctx, settings.ROMPath, *platform,
-			server.ScraperOptions{Binary: settings.Skyscraper, Source: settings.Source, WSLDistribution: settings.WSLDistribution}, os.Stdout)
+			server.ScraperOptions{Binary: settings.Skyscraper, MetadataPath: settings.MetadataPath, Source: settings.Source, WSLDistribution: settings.WSLDistribution}, os.Stdout)
 	case "serve":
 	default:
 		return fmt.Errorf("unknown command %q (serve, devices, approve, revoke, enrich, reset-password)", command)
@@ -246,7 +254,7 @@ func startServices(ctx context.Context, config server.Settings, store *server.Co
 		return nil, err
 	}
 	log.Info("initializing device sync", "status", "loading cached ROM library")
-	app, err := server.NewCachedContext(ctx, config.ROMPath, config.StatePath, config.MaxSaveBytes, log)
+	app, err := server.NewCachedContextWithMetadata(ctx, config.ROMPath, config.StatePath, config.MetadataPath, config.MaxSaveBytes, log)
 	if err != nil {
 		return nil, err
 	}
