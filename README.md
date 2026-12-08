@@ -35,9 +35,9 @@ A highly autonomous, lightweight, local-first ROM and game save orchestration en
 - **Save Backup Integrity:** Never overwrites save states in-place. Every accepted upload is retained as a timestamped snapshot before the current-save pointer is updated. Conflicting uploads are accepted with an explicit conflict flag; the latest committed upload becomes current.
 
 ### 2. Batocera Clients
-- Runs a persistent Go background daemon initiated by `/userdata/system/custom.sh`.
+- Runs the pure-Go `romsync-batocera` daemon as a Batocera user service.
 - Listens to the persistent `WatchCatalog` channel. 
-- Automatically drops ROMs and matching media assets natively into the read-write filesystem, then executes `batocera-es-reload` to hot-refresh the user interface.
+- Automatically installs ROMs and matching media assets, then requests a game-list refresh through EmulationStation's local web API.
 
 ### 3. Miyoo Mini Plus Clients (OnionOS)
 - Compiles via `GOOS=linux GOARCH=arm GOARM=7` into an ephemeral CLI utility.
@@ -63,11 +63,13 @@ server/
     web/             Embedded admin dashboard (HTML/CSS/JavaScript)
   deploy/            Nginx and systemd examples
   scripts/           Linux and Windows Skyscraper setup
+clients/
+  batocera/          Batocera catalog sync daemon
 proto/v1/            Shared protobuf API
 gen/romsync/v1/      Shared generated Go bindings
 ```
 
-Future device applications will live under `clients/`, alongside `server/`. Server-only implementation details stay in `server/internal/` so client packages cannot import them. Run the commands below from the repository root.
+Device clients live under `clients/`, alongside `server/`; the Batocera client is implemented, while Miyoo and tvOS clients remain future work. Server-only implementation details stay in `server/internal/` so client packages cannot import them. Run the commands below from the repository root.
 
 ### Prerequisites
 - Go 1.25+ (older Go installations with automatic toolchain downloads enabled can fetch it).
@@ -76,7 +78,7 @@ Future device applications will live under `clients/`, alongside `server/`. Serv
 
 ### Build and Run the Server
 
-The server, shared API, tests, and deployment examples live in this repository. Device applications are not implemented yet.
+The server, Batocera client, shared API, tests, and deployment examples live in this repository. The Go binaries do not require cgo.
 
 ```bash
 go build -ldflags="-s -w" -o bin/romsync-core ./server/cmd/romsync-core
@@ -211,6 +213,33 @@ Except for status, first-run setup, and login, `/api/` routes require the dashbo
 | POST | `/api/jobs` | Queue with `{"platform":"snes"}` |
 | PUT | `/api/roms?platform=snes&name=game.sfc` | Raw ROM body, duplicate filenames return HTTP 409 |
 | GET | `/api/media?id=...` | Cataloged PNG artwork |
+
+### Install the Batocera Client
+
+On Batocera with Go 1.25+ and git installed, clone this repository into `/userdata` and run the installer from its root:
+
+```bash
+git clone https://github.com/nlutsch/romsync.git /userdata/system/romsync
+cd /userdata/system/romsync
+./clients/batocera/install.sh --server grpc.romsync.example.com:443
+```
+
+Replace the example with your server's **gRPC** hostname, not its dashboard hostname. The installer builds a stripped pure-Go binary for this machine, enrolls it using its hostname, and enables and starts the `romsync` Batocera service. No C compiler or cgo is needed. Use `--name "Living Room"` to choose a device name or `--ca /path/to/ca.pem` for a private TLS CA.
+
+Approve the printed device ID in the server dashboard or with `romsync-core approve`; the client retries while approval is pending. The device token is saved with mode `0600` in `/userdata/system/romsync-batocera/client.json`. Rerunning the installer retains existing configuration and credentials; enrollment options are ignored when a configuration exists.
+
+The service lives at `/userdata/system/services/romsync`, rather than the deprecated `custom.sh` hook. Manage it with:
+
+```bash
+batocera-services status romsync
+batocera-services stop romsync
+batocera-services start romsync
+tail -f /userdata/system/romsync-batocera/client.log
+```
+
+To disable startup, also run `batocera-services disable romsync`; disabling alone does not stop a running service. If upgrading an earlier romsync installation that added a launch line to `/userdata/system/custom.sh` or an enabled `/userdata/system/services/custom_service`, remove that **romsync line** before running the installer, preserving any other commands. If `custom_service` contains only the old launch line, you can instead disable it using `batocera-services disable custom_service`. The installer refuses to overwrite an unrelated service or run alongside the old boot hook.
+
+The client watches the catalog, downloads missing or changed ROMs, Batocera game lists, and selected media beneath `/userdata/roms`, and verifies each file before atomically installing it. When EmulationStation is idle, it requests a game-list refresh through the local `http://127.0.0.1:1234/reloadgames` endpoint, retrying while busy or unavailable; public web access is not required. Existing matching files are skipped, and files removed from the server are left on the device.
 
 ### Device Approval
 
@@ -385,8 +414,8 @@ No client retry loop is needed inside the server: clients should reconnect strea
 ### Development
 
 ```bash
-go test ./...
-go vet ./...
+CGO_ENABLED=0 go test ./...
+CGO_ENABLED=0 go vet ./...
 
 # Optional offline Windows-to-WSL integration test (PowerShell):
 # $env:ROMSYNC_TEST_WSL = "Ubuntu-24.04"
